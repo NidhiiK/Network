@@ -1,0 +1,74 @@
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import classification_report
+
+# Load the data
+df = pd.read_csv('network_logs_lte_monitoring.csv')
+
+# Preprocess: Calculate LQI based on RSRP and RSRQ values
+def calculate_lqi(rsrp, rsrq):
+    if rsrp >= -80 and rsrq >= -10:
+        return 1  # Excellent
+    elif -80 > rsrp >= -90 and -10 > rsrq >= -15:
+        return 0.75  # Good
+    elif -90 > rsrp >= -100 and -15 > rsrq >= -20:
+        return 0.5  # Weak
+    else:
+        return 0.25  # Very low
+
+df['LQI'] = df.apply(lambda row: calculate_lqi(row['RSRP (dBm)'], row['RSRQ (dBm)']), axis=1)
+
+# Prepare the data for training (using sliding windows)
+X, y = [], []
+window_size = 10  # 'n' samples in the window
+threshold = 0.25  # LT - Loss threshold for switching
+
+for i in range(len(df) - window_size):
+    X.append(df[['RSRP (dBm)', 'RSRQ (dBm)', 'SINR (dBm)']].iloc[i:i+window_size].values.flatten())
+    y.append(1 if df['LQI'].iloc[i + window_size] < threshold else 0)  # 1 for switch, 0 for no switch
+
+X = np.array(X)
+y = np.array(y)
+
+# Split the data into training and testing sets
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+# Build and train the Random Forest model
+model = RandomForestClassifier(n_estimators=100, random_state=42)
+model.fit(X_train, y_train)
+
+# Make predictions
+predictions = model.predict(X_test)
+
+# Evaluate the model
+report = classification_report(y_test, predictions)
+print(report)
+
+# Store timestamps for switching
+df['Switch'] = 0  # Initially no switching
+
+for i in range(len(X_test)):
+    if predictions[i] == 1:  # Switch if predicted 1
+        df['Switch'].iloc[i + window_size] = 1  # Add window_size offset for timestamps
+
+# Save results to CSV
+output_path = 'link_switching_predictions.csv'
+df[['Timestamp', 'RSRP (dBm)', 'RSRQ (dBm)', 'SINR (dBm)', 'LQI', 'Switch']].to_csv(output_path, index=False)
+
+print(f"Results saved to {output_path}")
+
+
+
+# Check distribution of LQI
+print(df['LQI'].describe())
+
+# Check unique values and their counts
+lqi_counts = df['LQI'].value_counts()
+print("LQI Value Counts:\n", lqi_counts)
+
+# Check how many switches are there based on the threshold
+print("Switch Predictions Based on Threshold:")
+switch_counts = (df['LQI'] < threshold).value_counts()
+print(switch_counts)
